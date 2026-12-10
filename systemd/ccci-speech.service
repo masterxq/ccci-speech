@@ -1,0 +1,30 @@
+[Unit]
+# Speech path of the modem during calls: while the UCM verb "Voice Call" is active, the service switches speech on
+# over /dev/ccci_aud and keeps the hostless PCM open; without a call it only waits for ALSA events. It loads the
+# speech parameters of the device at start; without the file the service does not start, with a broken file it
+# ends with status 78 (no restart, reason in the journal).
+Description=Modem speech path for calls
+ConditionPathExists=/etc/ccci-speech/parameters.bin
+
+[Service]
+Type=simple
+ExecStart=/usr/sbin/ccci-speech
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=78
+DevicePolicy=closed
+DeviceAllow=char-alsa rw
+DeviceAllow=char-ccci rw
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+CapabilityBoundingSet=
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

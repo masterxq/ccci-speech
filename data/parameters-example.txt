@@ -1,0 +1,13 @@
+# Example parameter file for ccci-speech. Build:
+#   python3 -I tools/ccci-speech-params.py data/parameters-example.txt parameters-example.bin
+# No parameter blocks (the modem runs echo cancellation and noise reduction with its defaults), call volume
+# 0..40 as downlink gain -40..0 dB in 1 dB steps (41 steps, step = volume), no uplink gain, analog gains stay
+# with the UCM verb.
+description Example: no parameter blocks
+steps 41
+bands 1
+device all
+blocks -
+uplink -
+# downlink per step in 1/4 dB: -40 dB at step 0 to 0 dB at step 40
+downlink 0 -160 -156 -152 -148 -144 -140 -136 -132 -128 -124 -120 -116 -112 -108 -104 -100 -96 -92 -88 -84 -80 -76 -72 -68 -64 -60 -56 -52 -48 -44 -40 -36 -32 -28 -24 -20 -16 -12 -8 -4 0

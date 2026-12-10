@@ -1,0 +1,22 @@
+Source: ccci-speech
+Section: misc
+Priority: optional
+Maintainer: masterxq <masterxq@users.noreply.github.com>
+Build-Depends: debhelper-compat (= 13), linux-libc-dev, python3:any
+Standards-Version: 4.7.0
+Homepage: https://github.com/masterxq/ccci-speech
+Rules-Requires-Root: no
+
+Package: ccci-speech
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: modem speech path for calls on MediaTek phones (CCCI)
+ Switches the speech path of the modem on and off over the CCCI port
+ /dev/ccci_aud while the UCM verb "Voice Call" is active, and keeps the
+ hostless PCM between modem and codec open. Loads the speech enhancement
+ parameters of the device into the modem (echo cancellation and noise
+ reduction run in the modem), and passes call volume and microphone mute to
+ the modem through two ALSA user controls.
+ .
+ Written for the MediaTek MT6785 with the mt6785_mt6359 sound card. The
+ service is not enabled on installation.
