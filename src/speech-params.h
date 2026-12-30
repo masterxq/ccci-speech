@@ -100,9 +100,10 @@ int sp_gains(const struct sp_file *s, int device, int step, int band, int *dl, i
 #define SP_ANALOG_RECEIVER	0	/* receiver amplifier of the codec */
 #define SP_ANALOG_HEADPHONES	1	/* headphone amplifier of the codec */
 int sp_analog_gain(const struct sp_file *s, int device, int step, int band, int *db);
-/* number of speech bands of the gain tables and their names (NB, WB, SWB, FB) */
+/* speech bands: all there are, how many of them the gain tables have (from the lowest), names (NB, WB, SWB, FB) */
+#define SP_BANDS		4
 int sp_bands(const struct sp_file *s);
-const char *sp_band_name(const struct sp_file *s, int band);
+const char *sp_band_name(int band);
 
 struct sp_packet_args {
 	int device;
