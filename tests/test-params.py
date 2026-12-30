@@ -14,7 +14,8 @@
 #   3. load errors: missing, truncated, corrupted file, wrong format version, values out of range; "check" exits
 #      with status 1 and the reason, the service itself with status 78 (does not start)
 #   4. calls of the whole service against a simulated sound card and modem (tests/call-sim.c): for every device and
-#      speech band, in both formats of the network message, the messages to the modem with packet, block and gains
+#      speech band, in both formats of the network message, the messages to the modem with packet, block and gains;
+#      calls over IMS, handed over to the circuit switched network, and followed by a circuit switched call
 #   5. with --params <file> (any parameter file): check, and every block in the USIP dumps under --dumps (files
 #      usip.bin from "ccci-speech dump") byte for byte equal to what device, step and build count give at the
 #      offsets the file names for the run time fields; guard patterns and ring offset
@@ -361,6 +362,14 @@ class Call:
             self.gains()
             self.block(NEW_PARAMS)
 
+    def mute(self, on):
+        self.command('mute %d' % on)
+        self.want.append('%04x %04x' % (UL_MUTE, on))
+
+    def codec(self):
+        self.command('modem %x 0' % NETWORK_CODEC)
+        self.want.append('%04x 0000' % (NETWORK_CODEC & 0x7fff))
+
     def report(self, p16, band):
         self.command('modem %x %x' % (NETWORK, p16))
         if band is not None:
@@ -460,8 +469,7 @@ def part4(tmp, flags):
     c.report(network(0, WB), WB)
     for b in (4, 5, 6, 7):
         c.report(network_old(0, b), None)
-    c.command('modem %x 0' % NETWORK_CODEC)
-    c.want.append('%04x 0000' % (NETWORK_CODEC & 0x7fff))
+    c.codec()
     c.end()
     c.check(sim, 'unknown bands 4 to 7 change nothing', ['unknown speech band 7 (0x0038), band WB stays'])
 
@@ -473,6 +481,49 @@ def part4(tmp, flags):
     c.end()
     c.check(sim, 'full band gets the gains of the highest band of the file, any network number is taken',
             ['network 3, speech band FB (0x8033), gains of SWB', 'network 15, speech band SWB'])
+
+    # The network of a call changes gains only. "speech on" goes out long before there is speech over IMS.
+    for device in DEVICES + ('bluetooth',):
+        c = Call(m)
+        c.start(device)
+        c.started()
+        c.mute(1)
+        c.report(network(3, SWB), SWB)
+        for _ in range(2):                                  # new bit rate, same band
+            c.codec()
+            c.report(network(3, SWB), SWB)
+        c.report(network(3, WB), WB)
+        c.mute(0)
+        c.end()
+        c.check(sim, '%-10s call over IMS: muted before there is speech, codec changes' % device)
+
+    c = Call(m)
+    c.start('receiver')
+    c.started()
+    c.report(network(3, SWB), SWB)
+    c.route('speaker')
+    c.mute(1)
+    c.report(network(0, NB), NB)
+    c.codec()
+    c.route('receiver')
+    c.report(network(0, WB), WB)
+    c.mute(0)
+    c.end()
+    c.check(sim, 'handover from IMS to circuit switched: speech stays on, device and mute stay', (
+        'network 3, speech band SWB', 'network 0, speech band NB', 'network 0, speech band WB'))
+
+    c = Call(m)
+    c.start('receiver')
+    c.started()
+    c.report(network(3, SWB), SWB)
+    c.command('again receiver')                             # the service sees one call
+    c.report(network(0, NB), NB)
+    c.end()
+    c.start('receiver')
+    c.started()
+    c.report(network(3, SWB), SWB)
+    c.end()
+    c.check(sim, 'call over IMS, circuit switched call directly after it, IMS again')
 
 
 def part5(prog, tmp, path, root):

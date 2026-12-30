@@ -5,6 +5,7 @@
  * Contains the whole service (src/ccci-speech.c), with its device accesses replaced: controls of the sound card,
  * hostless PCMs, shared memory areas and the speech channel. Commands on stdin, one per line:
  *   route <device>    controls as the UCM verb sets them: receiver, speaker, headset, headphones, bluetooth, off
+ *   again <device>    the route goes off and comes back at once, as when a call follows directly on another
  *   volume <n>        volume control 0..40
  *   mute <0|1>        1 = microphone muted
  *   modem <id> <p16>  mailbox message of the modem
@@ -48,6 +49,7 @@ static ssize_t sim_write(int fd, const void *data, size_t n);
 
 #define SETTLE_MS	350	/* longer than the debounce time of the service */
 #define RESTART_MS	1500	/* longer than its retry time */
+#define AGAIN_MS	50	/* much shorter than its debounce time */
 #define ANALOG_MIN	(-60)	/* dB */
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -309,6 +311,14 @@ int main(int argc, char **argv)
 		pthread_mutex_lock(&lock);
 		printf("> %s", line);
 		if (sscanf(line, "route %31s", word) == 1) {
+			set_route(word);
+		} else if (sscanf(line, "again %31s", word) == 1) {
+			set_route("off");
+			if (send(card_fd, &event, sizeof(event), MSG_NOSIGNAL) < 0)
+				return 2;
+			pthread_mutex_unlock(&lock);
+			usleep(AGAIN_MS * 1000);
+			pthread_mutex_lock(&lock);
 			set_route(word);
 		} else if (sscanf(line, "volume %ld", &value) == 1) {
 			control(VOL_NAME)->value = value;

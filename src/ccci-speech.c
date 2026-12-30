@@ -4,10 +4,14 @@
  * modem messages over the CCCI port /dev/ccci_aud).
  *
  * The service watches the ALSA controls of the card. The UCM verb "Voice Call" (selected by WirePlumber while
- * ModemManager reports a dialing, ringing-out or active call) switches on the route WATCH. Then: speech on
+ * ModemManager reports a dialing, ringing-out, active or held call) switches on the route WATCH. Then: speech on
  * (MSG_SPEECH_ON, normal call, 48 kHz), open and start the hostless PCM HOSTLESS_NAME in both directions. When the
  * route goes off: close the PCMs, MSG_SPEECH_OFF. Idle: blocks in poll() without timers (control events, or
  * inotify on /dev/snd while there is no card).
+ *
+ * Calls over IMS (VoLTE) and circuit switched calls are the same here: the modem carries the speech of both on the
+ * same path, with the same messages. The start signal is the state of the call in ModemManager, whoever sets up the
+ * call. An outgoing call is dialing before the network knows of it, so speech is on before the first tone.
  *
  * Echo cancellation and noise reduction: the modem runs them itself with the speech parameters of the device,
  * which come ready made from the parameter file (PARAMS_FILE or -x, format in speech-params.h). With the file the
@@ -182,8 +186,10 @@ static int blocked;		/* parameters failed in this call: modem defaults until it 
 static int cur_device, cur_step;	/* device and volume step of the call */
 static int cur_mem;		/* speech through the memory interfaces (no hostless PCM) */
 /*
- * Speech band of the network (index of the tables). The modem reports it some seconds after speech on, in some
- * calls never; until then the last one stays in use, also from an earlier call.
+ * Speech band of the network (index of the tables). The modem reports it when it has both speech on and a speech
+ * channel of the network: some 40 ms after speech on in a call that was answered here, seconds later in one that is
+ * being dialled, in some calls never, and again when the network or the codec changes during the call. Until then
+ * the last one stays in use, also from an earlier call.
  */
 static int band;
 static int reported = -1;	/* last network message of this call (p16), -1 = none yet */
