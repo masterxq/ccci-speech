@@ -7,6 +7,7 @@ export DEB_BUILD_MAINT_OPTIONS = hardening=+all
 override_dh_auto_install:
 	dh_auto_install -- PREFIX=/usr
 
-# The service needs the parameter file of the device; the integration of the device enables it.
+# The service needs the parameter file of the device; the integration of the device enables it. An upgrade must not stop
+# it: nothing would start it again, and a call would lose its sound. The new version runs from the next start on.
 override_dh_installsystemd:
-	dh_installsystemd --no-enable --no-start
+	dh_installsystemd --no-enable --no-start --no-stop-on-upgrade
