@@ -13,7 +13,9 @@
 #      byte as the format defines them; also a pattern file whose blocks have no build count
 #   3. load errors: missing, truncated, corrupted file, wrong format version, values out of range; "check" exits
 #      with status 1 and the reason, the service itself with status 78 (does not start)
-#   4. with --params <file> (any parameter file): check, and every block in the USIP dumps under --dumps (files
+#   4. calls of the whole service against a simulated sound card and modem (tests/call-sim.c): for every device and
+#      speech band, in both formats of the network message, the messages to the modem with packet, block and gains
+#   5. with --params <file> (any parameter file): check, and every block in the USIP dumps under --dumps (files
 #      usip.bin from "ccci-speech dump") byte for byte equal to what device, step and build count give at the
 #      offsets the file names for the run time fields; guard patterns and ring offset
 #
@@ -117,7 +119,7 @@ class Pattern:
                  'dl': [[z.randint(-400, 400) for _ in range(steps)] for _ in range(bands)],
                  'ana': [[z.randint(-60, 60) for _ in range(steps)] for _ in range(bands)],
                  'ul': [z.randint(-400, 400) for _ in range(bands)]}
-            if name == 'headset':
+            if name == 'headset' and bands > 1:
                 s['ul'][1] = None
             p = bytearray(z.randbytes(128))
             p[0x02] = 0
@@ -280,7 +282,200 @@ def part3(prog, tmp, m, example_path):
                                                r.stderr.strip().split(': ', 1)[-1]))
 
 
-def part4(prog, tmp, path, root):
+# ---- calls against the simulated sound card and modem ----
+SPEECH_ON, SPEECH_OFF, NEW_DEVICE, NEW_PARAMS = 0x2f20, 0x2f21, 0x2f2b, 0x2f7b
+DL_GAIN, UL_GAIN, UL_MUTE, NETWORK = 0x2f00, 0x2f01, 0x2f02, 0xaf75
+NETWORK_CODEC = 0xaf90
+NB, WB, SWB, FB = range(4)
+
+
+def network(net, band):
+    return 0x8000 | band << 4 | net
+
+
+def network_old(net, band):
+    return band << 3 | net
+
+
+class Call:
+    """What the service has to send, as far as the pattern file and the commands determine it"""
+
+    def __init__(self, m):
+        self.m, self.commands, self.want = m, [], []
+        self.band, self.count, self.volume, self.analog = NB, 0, 40, -60
+        self.device, self.sent, self.index = None, {}, 0
+
+    def step(self):
+        n = self.m.steps - 1
+        return n if self.device == 'bluetooth' else (self.volume * n + 20) // 40
+
+    def command(self, text):
+        self.commands.append(text)
+        self.want.append('> ' + text)
+
+    def block(self, msg):
+        g = 'headset' if self.device == 'bluetooth' else self.device
+        self.want.append('%04x %s %08x' % (msg, self.m.packet(g, self.index, False).hex(),
+                                           zlib.crc32(self.m.block(g, self.step(), self.count))))
+        self.count += 1
+        self.index = (self.index + BLOCK) % (3 * BLOCK)
+
+    def gains(self):
+        s = self.m.records['headset' if self.device == 'bluetooth' else self.device]
+        band, st = min(self.band, self.m.bands - 1), self.step()
+        if self.device == 'receiver' and self.analog != s['ana'][band][st]:
+            self.analog = s['ana'][band][st]
+            self.want.append('receiver-analog %d' % self.analog)
+        for msg, v in ((DL_GAIN, s['dl'][band][st]), (UL_GAIN, 0 if self.device == 'bluetooth' else s['ul'][band])):
+            if v is not None and self.sent.get(msg) != v:
+                self.sent[msg] = v
+                self.want.append('%04x %04x' % (msg, v & 0xffff))
+
+    def start(self, device, early=None):
+        if early is not None:
+            self.command('early %x %x' % (NETWORK, early))
+        self.command('route ' + device)
+        self.device, self.sent, self.index = device, {}, 0
+        self.block(SPEECH_ON)
+
+    def started(self):
+        self.gains()
+        self.want.append('%04x 0000' % UL_MUTE)
+
+    def route(self, device):
+        old, step = self.device, self.step()
+        self.command('route ' + device)
+        self.device = device
+        if {old, device} == {'headset', 'bluetooth'}:       # same parameters, only the step can change
+            self.gains()
+            if self.step() != step:
+                self.block(NEW_PARAMS)
+        else:
+            self.block(NEW_DEVICE)
+            self.gains()
+
+    def set_volume(self, v):
+        self.command('volume %d' % v)
+        old, self.volume = self.step(), v
+        if self.step() != old:
+            self.gains()
+            self.block(NEW_PARAMS)
+
+    def report(self, p16, band):
+        self.command('modem %x %x' % (NETWORK, p16))
+        if band is not None:
+            self.band = band
+        self.gains()
+
+    def end(self):
+        self.command('route off')
+        self.want.append('%04x 0000' % SPEECH_OFF)
+
+    def check(self, sim, text, journal=()):
+        r = subprocess.run([sim, self.m.path], input='\n'.join(self.commands) + '\n', capture_output=True, text=True,
+                           timeout=120)
+        got = r.stdout.splitlines()
+        diff = next((i for i, (a, b) in enumerate(zip(got + [''] * len(self.want), self.want)) if a != b), None)
+        missing = [x for x in journal if x not in r.stderr]
+        if diff is None and len(got) != len(self.want):
+            diff = len(self.want)
+        ok(r.returncode == 0 and diff is None and not missing, text)
+        if diff is not None:
+            print('       line %d: %.100s\n       expected: %.100s' % (diff, ''.join(got[diff:diff + 1]),
+                                                                    ''.join(self.want[diff:diff + 1])))
+        for x in missing:
+            print('       not in the journal: %s' % x)
+        return r
+
+
+def part4(tmp, flags):
+    print('Calls (simulated sound card and modem):')
+    sim = os.path.join(tmp, 'call-sim')
+    r = subprocess.run(['gcc'] + flags + ['-Wall', '-Wextra', '-Werror', '-pthread', '-D_GNU_SOURCE',
+                        '-DOVERRIDE_FILE="%s"' % os.path.join(tmp, 'no-override'), '-o', sim,
+                        os.path.join(REPO, 'tests', 'call-sim.c'), os.path.join(SRC, 'speech-params.c')],
+                       capture_output=True, text=True)
+    if not ok(r.returncode == 0, 'gcc -Wall -Wextra -Werror%s' % ('' if not r.stderr else ': ' + r.stderr)):
+        return
+    for bands in (3, 2, 1):
+        m = Pattern(tmp, bands=bands, seed=10 + bands)
+        for device in DEVICES + ('bluetooth',):
+            c = Call(m)
+            c.start(device)
+            c.started()
+            for net, b in ((0, WB), (0, NB), (3, SWB), (3, SWB), (3, WB), (3, FB), (0, NB)):
+                c.report(network(net, b), b)
+            for b in (WB, SWB, NB, FB):
+                c.report(network_old(3, b), b)
+            c.end()
+            c.check(sim, '%-10s %d bands in the file: gains for each band, both message formats' % (device, bands))
+    m = Pattern(tmp, seed=20)
+    c = Call(m)
+    c.start('receiver')
+    c.started()
+    c.report(network(3, SWB), SWB)
+    for device in ('speaker', 'headset', 'bluetooth', 'headset', 'headphones', 'bluetooth', 'receiver'):
+        c.route(device)
+    c.set_volume(20)
+    c.route('speaker')
+    c.set_volume(5)
+    c.end()
+    c.check(sim, 'device and volume during a call: block, packet and gains in the reported band')
+
+    c = Call(m)
+    c.start('speaker')
+    c.started()
+    c.report(network(3, SWB), SWB)
+    c.end()
+    c.start('speaker')
+    c.started()                                             # still SWB
+    c.report(network(0, NB), NB)
+    c.end()
+    c.start('speaker', early=network(3, WB))
+    c.band = WB                                             # reported before the first gains
+    c.started()
+    c.end()
+    c.start('receiver')
+    c.started()
+    c.end()
+    c.check(sim, 'band of the last call until the modem reports one', (
+        'network 3, speech band SWB (0x8023), gains of SWB', 'network 0, speech band NB (0x8000), gains of NB',
+        'no speech band reported in this call, gains of WB'))
+
+    c = Call(m)
+    c.start('receiver')
+    c.started()
+    c.report(network(3, SWB), SWB)
+    c.command('restart')
+    c.sent, c.index = {}, 0
+    c.block(SPEECH_ON)
+    c.started()
+    c.report(network(0, WB), WB)
+    c.end()
+    c.check(sim, 'modem restarted during a call: speech on again, band stays until the next report')
+
+    c = Call(m)
+    c.start('receiver')
+    c.started()
+    c.report(network(0, WB), WB)
+    for b in (4, 5, 6, 7):
+        c.report(network_old(0, b), None)
+    c.command('modem %x 0' % NETWORK_CODEC)
+    c.want.append('%04x 0000' % (NETWORK_CODEC & 0x7fff))
+    c.end()
+    c.check(sim, 'unknown bands 4 to 7 change nothing', ['unknown speech band 7 (0x0038), band WB stays'])
+
+    c = Call(m)
+    c.start('receiver')
+    c.started()
+    c.report(network(3, FB), FB)
+    c.report(network(15, SWB), SWB)
+    c.end()
+    c.check(sim, 'full band gets the gains of the highest band of the file, any network number is taken',
+            ['network 3, speech band FB (0x8033), gains of SWB', 'network 15, speech band SWB'])
+
+
+def part5(prog, tmp, path, root):
     print('Parameter file %s:' % path)
     out = run(prog, path, 'check').stdout.strip()
     ok(True, out)
@@ -326,8 +521,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--prog', help='built ccci-speech to test (default: build it here)')
     ap.add_argument('--asan', action='store_true', help='also build and test with ASan/UBSan')
-    ap.add_argument('--params', help='a parameter file to check (part 4)')
-    ap.add_argument('--dumps', help='folder with USIP dumps usip.bin (part 4, optional)')
+    ap.add_argument('--params', help='a parameter file to check (part 5)')
+    ap.add_argument('--dumps', help='folder with USIP dumps usip.bin (part 5, optional)')
     a = ap.parse_args()
     builds = [] if a.prog else [('native', ['-O2'])]
     if a.asan:
@@ -344,6 +539,7 @@ def main():
             if not ok(r.returncode == 0, 'gcc -Wall -Wextra -Werror%s' % ('' if not r.stderr else ': ' + r.stderr)):
                 return 1
             progs.append((name, prog))
+        part4(tmp, ['-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all'] if a.asan else ['-O2'])
         for name, prog in progs:
             print('Program %s (%s):' % (name, prog))
             try:
@@ -352,7 +548,7 @@ def main():
                 if example:
                     part3(prog, tmp, m, example)
                 if a.params:
-                    part4(prog, tmp, a.params, a.dumps)
+                    part5(prog, tmp, a.params, a.dumps)
             except RuntimeError as e:
                 ok(False, str(e))
     print('TEST %s' % ('PASSED' if not failures else 'FAILED (%d failures)' % failures))

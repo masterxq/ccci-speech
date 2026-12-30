@@ -106,6 +106,7 @@
 #define MSG_MD_READY		0xafa0	/* answered */
 #define MSG_ANSWER_MASK		0x7fff	/* answer to a modem message: id & MSG_ANSWER_MASK, as mailbox */
 #define NET_BAND_FORMAT		0x8000	/* network message p16: set = band in bits 4..5, else in bits 3..5 */
+#define NET_INDEX_MASK		0xf	/* with NET_BAND_FORMAT: network, 0 = circuit switched, 3 = VoLTE */
 #define APP_NORMAL		0	/* speech info byte 0: normal call */
 #define RATE			48000
 #define RATE_ENUM		3	/* speech info byte 2: 0 = 8k, 1 = 16k, 2 = 32k, 3 = 48k */
@@ -180,7 +181,13 @@ static int use_params;		/* this call runs with the parameter blocks */
 static int blocked;		/* parameters failed in this call: modem defaults until it ends */
 static int cur_device, cur_step;	/* device and volume step of the call */
 static int cur_mem;		/* speech through the memory interfaces (no hostless PCM) */
-static int band;		/* speech band of the network (index of the tables), kept between calls */
+/*
+ * Speech band of the network (index of the tables). The modem reports it some seconds after speech on, in some
+ * calls never; until then the last one stays in use, also from an earlier call.
+ */
+static int band;
+static int reported = -1;	/* last network message of this call (p16), -1 = none yet */
+static long long speech_since = -1;	/* when speech on was sent, -1 = not in this call */
 static int ovr_ext = -1, ovr_mic = -1, ovr_no_block;	/* overrides of this call */
 static volatile uint32_t *usip;	/* mapping of the USIP area during a call */
 static int usip_fd = -1;
@@ -250,17 +257,29 @@ static int payload(uint16_t id, uint16_t type, const uint8_t *d, uint16_t n)
 	return 0;
 }
 
-/* network message of the modem: speech band (index of the gain tables NB, WB, SWB); gains follow in the call */
+/*
+ * Network message of the modem: speech band (index of the gain tables NB, WB, SWB); the gains follow in the call.
+ * A band above those of the tables gets the gains of their highest one. The network does not select anything: the
+ * parameter block holds the parameters of all networks and bands, the modem takes the ones it needs.
+ */
 static void network_band(unsigned int p16)
 {
 	int b = p16 & NET_BAND_FORMAT ? (p16 >> 4) & 3 : (p16 >> 3) & 7;
+	char net[24] = "", since[40] = "";
 
-	if (params && b >= sp_bands(params))
-		b = sp_bands(params) - 1;
-	if (b == band)
+	if ((int)p16 == reported)
 		return;
-	band = b;
-	logm("network: speech band %s (0x%04x)", params ? sp_band_name(params, b) : "?", p16);
+	reported = p16;
+	if (b >= SP_BANDS) {
+		logm("network: unknown speech band %d (0x%04x), band %s stays", b, p16, sp_band_name(band));
+		return;
+	}
+	band = b < sp_bands(params) ? b : sp_bands(params) - 1;
+	if (p16 & NET_BAND_FORMAT)
+		snprintf(net, sizeof(net), "network %u, ", p16 & NET_INDEX_MASK);
+	if (speech_since >= 0)
+		snprintf(since, sizeof(since), ", %lld ms after speech on", now_ms() - speech_since);
+	logm("network: %sspeech band %s (0x%04x), gains of %s%s", net, sp_band_name(b), p16, sp_band_name(band), since);
 }
 
 /* read one message and answer modem messages: id, 0 = nothing there, -1 = error (modem gone) */
@@ -648,6 +667,8 @@ static int speech_on(void)
 		logm("%s: %s", CCCI_DEV, strerror(errno));
 		return -1;
 	}
+	/* what the modem sent since the last call; a band among it counts, but is not reported for this call */
+	speech_since = -1;
 	while (ccci_read() > 0)
 		;
 	if (use_params) {
@@ -658,6 +679,8 @@ static int speech_on(void)
 		info[0] = APP_NORMAL;
 		info[2] = RATE_ENUM;
 	}
+	reported = -1;
+	speech_since = now_ms();
 	if (payload(MSG_SPEECH_ON, PAYLOAD_SPEECH_INFO, info, sizeof(info)) ||
 	    ccci_wait(MSG_ACK | MSG_SPEECH_ON, ACK_SPEECH_ON_MS)) {
 		logm("speech on: no acknowledgement");
@@ -926,7 +949,7 @@ static void send_analog_gain(void)
 	set = elem_set_db(CTL_RECEIVER_GAIN, db);
 	if (set != GAIN_UNKNOWN && set != sent_analog) {
 		sent_analog = set;
-		logm("gain receiver analog, step %d, band %s: %d dB", cur_step, sp_band_name(params, band), set);
+		logm("gain receiver analog, step %d, band %s: %d dB", cur_step, sp_band_name(band), set);
 	}
 }
 
@@ -957,10 +980,10 @@ static void send_gains(int force)
 		return;
 	if (ul == SP_NO_GAIN)
 		logm("gain %s, step %d, band %s: downlink %.2f dB, uplink modem default", sp_device_name(cur_device),
-		     cur_step, sp_band_name(params, band), (double)dl / GAIN_STEPS_PER_DB);
+		     cur_step, sp_band_name(band), (double)dl / GAIN_STEPS_PER_DB);
 	else
 		logm("gain %s, step %d, band %s: downlink %.2f dB, uplink %.2f dB", sp_device_name(cur_device),
-		     cur_step, sp_band_name(params, band), (double)dl / GAIN_STEPS_PER_DB,
+		     cur_step, sp_band_name(band), (double)dl / GAIN_STEPS_PER_DB,
 		     (double)ul / GAIN_STEPS_PER_DB);
 }
 
@@ -1024,6 +1047,8 @@ static void call_off(void)
 	pcm_close(&pcm_p);
 	pcm_close(&pcm_c);
 	speech_off();
+	if (reported < 0)
+		logm("network: no speech band reported in this call, gains of %s", sp_band_name(band));
 	call_teardown();
 	logm("speech path closed");
 }
@@ -1212,7 +1237,7 @@ static int offline(int argc, char **argv, unsigned int index, unsigned int count
 		char *e;
 
 		for (bd = 0; bd < sp_bands(params); bd++)
-			if (!strcmp(sp_band_name(params, bd), argv[3]))
+			if (!strcmp(sp_band_name(bd), argv[3]))
 				break;
 		if (bd == sp_bands(params)) {
 			bd = (int)strtol(argv[3], &e, 0);

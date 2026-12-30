@@ -28,7 +28,7 @@
 #define RECORD		0x400		/* device record */
 #define DEVICES		4
 #define STEPS		64
-#define BANDS		4
+#define BANDS		SP_BANDS
 #define BLOCKS		255
 #define NO_BLOCK	0xff
 #define MAX_FILE	(HEADER + DEVICES * RECORD + BLOCKS * SP_BLOCK_SIZE)
@@ -430,9 +430,9 @@ int sp_bands(const struct sp_file *s)
 	return s->bands;
 }
 
-const char *sp_band_name(const struct sp_file *s, int band)
+const char *sp_band_name(int band)
 {
-	return s && band >= 0 && band < s->bands ? band_names[band] : "?";
+	return band >= 0 && band < BANDS ? band_names[band] : "?";
 }
 
 void sp_packet(const struct sp_file *s, const struct sp_packet_args *a, uint8_t *p)
