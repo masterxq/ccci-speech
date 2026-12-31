@@ -4,7 +4,9 @@
  *
  * Contains the whole service (src/ccci-speech.c), with its device accesses replaced: controls of the sound card,
  * hostless PCMs, shared memory areas and the speech channel. Commands on stdin, one per line:
- *   route <device>    controls as the UCM verb sets them: receiver, speaker, headset, headphones, bluetooth, off
+ *   route <device>    controls as the UCM verb sets them: receiver, speaker, speaker-dsp (through the audio DSP),
+ *                     headset, headphones, bluetooth, off
+ *   fallback <0|1>    1 = the kernel leads the speaker directly although the audio DSP is chosen
  *   again <device>    the route goes off and comes back at once, as when a call follows directly on another
  *   volume <n>        volume control 0..40
  *   mute <0|1>        1 = microphone muted
@@ -60,13 +62,15 @@ static int have_early;
 
 static struct control {
 	const char *name;
-	const char *items[2];	/* enumerated: value 0 and 1 */
-	int missing;		/* not there until the service adds it */
+	const char *items[3];	/* enumerated */
+	int missing;		/* not there until the service adds it, or a route needs it */
 	long value;
 } controls[] = {
 	{ .name = WATCH }, { .name = WATCH_MEM }, { .name = CTL_SPEAKER },
 	{ .name = CTL_HP_MUX, .items = { "Open", "Audio Playback" } },
 	{ .name = CTL_HS_MIC, .items = { "AIN0", "AIN1" } },
+	{ .name = CTL_SPEAKER_DSP, .items = { "Off", "Media", "Call" }, .missing = 1 },
+	{ .name = CTL_DSP_STATE, .items = { "Unprotected", "Direct" }, .missing = 1 },
 	{ .name = CTL_RECEIVER_GAIN, .value = 0 },
 	{ .name = VOL_NAME, .missing = 1 }, { .name = MUTE_NAME, .missing = 1 },
 };
@@ -194,7 +198,7 @@ static int sim_ioctl(int fd, unsigned long request, ...)
 			r = -1;
 		} else if (c->items[0]) {
 			info->type = SNDRV_CTL_ELEM_TYPE_ENUMERATED;
-			strcpy(info->value.enumerated.name, c->items[info->value.enumerated.item & 1]);
+			strcpy(info->value.enumerated.name, c->items[info->value.enumerated.item]);
 		} else {
 			info->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
 			info->access = SNDRV_CTL_ELEM_ACCESS_TLV_READ;
@@ -275,6 +279,10 @@ static void set_route(const char *device)
 	control(WATCH)->value = !off && !bt;
 	control(WATCH_MEM)->value = bt;
 	control(CTL_SPEAKER)->value = !strcmp(device, "speaker");
+	/* a kernel without this way has no such control; outside a call the verb "HiFi" sets it to "Media" */
+	if (!strcmp(device, "speaker-dsp"))
+		control(CTL_SPEAKER_DSP)->missing = control(CTL_DSP_STATE)->missing = 0;
+	control(CTL_SPEAKER_DSP)->value = !strcmp(device, "speaker-dsp") ? 2 : off;
 	control(CTL_HP_MUX)->value = hs || !strcmp(device, "headphones");
 	control(CTL_HS_MIC)->value = hs;
 }
@@ -322,6 +330,8 @@ int main(int argc, char **argv)
 			set_route(word);
 		} else if (sscanf(line, "volume %ld", &value) == 1) {
 			control(VOL_NAME)->value = value;
+		} else if (sscanf(line, "fallback %ld", &value) == 1) {
+			control(CTL_DSP_STATE)->value = value;
 		} else if (sscanf(line, "mute %ld", &value) == 1) {
 			control(MUTE_NAME)->value = !value;
 		} else {

@@ -46,7 +46,8 @@
  *   block   at the offsets the header names: build count (0..255, blocks built so far modulo 256), device value of
  *           the device record, volume step (0..steps - 1)
  *   packet  u8 at 0x02 sample rate (0/1/2/3 = 8/16/32/48 kHz), u32 at 0x18 position of the block in the ring;
- *           only with an override: u16 at 0x0a external device, u8 at 0x10 reference delay (ms)
+ *           only with an external echo reference or an override: u16 at 0x0a external device, u8 at 0x10 reference
+ *           delay (ms)
  * A call that starts on a device without block runs with the modem defaults throughout (packet: application and
  * rate only, no parameter messages); switching to such a device during a call with block goes back to the
  * modem defaults for the rest of the call. The gains always come from the file.
@@ -105,9 +106,10 @@ int sp_analog_gain(const struct sp_file *s, int device, int step, int band, int 
 int sp_bands(const struct sp_file *s);
 const char *sp_band_name(int band);
 
+#define SP_EXT_REFERENCE 3		/* external device in the packet: echo reference of one channel behind the amplifier path */
 struct sp_packet_args {
 	int device;
-	/* overrides; both -1 = packet as in the parameter file */
+	/* both -1 = packet as in the parameter file */
 	int ext;		/* external device in the packet, -1 = as in the file */
 	int mic;		/* reference delay (ms), -1 = that of the device with ext 3/4/7, else 0 */
 	unsigned int rate;	/* 0/1/2/3 = 8/16/32/48 kHz */

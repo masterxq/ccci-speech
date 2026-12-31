@@ -304,25 +304,29 @@ class Call:
     def __init__(self, m):
         self.m, self.commands, self.want = m, [], []
         self.band, self.count, self.volume, self.analog = NB, 0, 40, -60
-        self.device, self.sent, self.index = None, {}, 0
+        self.device, self.sent, self.index, self.direct = None, {}, 0, 0
 
     def step(self):
         n = self.m.steps - 1
         return n if self.device == 'bluetooth' else (self.volume * n + 20) // 40
+
+    def record(self):
+        return {'bluetooth': 'headset', 'speaker-dsp': 'speaker'}.get(self.device, self.device)
 
     def command(self, text):
         self.commands.append(text)
         self.want.append('> ' + text)
 
     def block(self, msg):
-        g = 'headset' if self.device == 'bluetooth' else self.device
-        self.want.append('%04x %s %08x' % (msg, self.m.packet(g, self.index, False).hex(),
+        g = self.record()
+        echo = self.device == 'speaker-dsp' and not self.direct
+        self.want.append('%04x %s %08x' % (msg, self.m.packet(g, self.index, echo).hex(),
                                            zlib.crc32(self.m.block(g, self.step(), self.count))))
         self.count += 1
         self.index = (self.index + BLOCK) % (3 * BLOCK)
 
     def gains(self):
-        s = self.m.records['headset' if self.device == 'bluetooth' else self.device]
+        s = self.m.records[self.record()]
         band, st = min(self.band, self.m.bands - 1), self.step()
         if self.device == 'receiver' and self.analog != s['ana'][band][st]:
             self.analog = s['ana'][band][st]
@@ -354,6 +358,11 @@ class Call:
         else:
             self.block(NEW_DEVICE)
             self.gains()
+
+    def fallback(self, on):
+        self.command('fallback %d' % on)
+        self.direct = on
+        self.block(NEW_DEVICE)
 
     def set_volume(self, v):
         self.command('volume %d' % v)
@@ -408,7 +417,7 @@ def part4(tmp, flags):
         return
     for bands in (3, 2, 1):
         m = Pattern(tmp, bands=bands, seed=10 + bands)
-        for device in DEVICES + ('bluetooth',):
+        for device in DEVICES + ('bluetooth', 'speaker-dsp'):
             c = Call(m)
             c.start(device)
             c.started()
@@ -417,7 +426,7 @@ def part4(tmp, flags):
             for b in (WB, SWB, NB, FB):
                 c.report(network_old(3, b), b)
             c.end()
-            c.check(sim, '%-10s %d bands in the file: gains for each band, both message formats' % (device, bands))
+            c.check(sim, '%-11s %d bands in the file: gains for each band, both message formats' % (device, bands))
     m = Pattern(tmp, seed=20)
     c = Call(m)
     c.start('receiver')
@@ -428,8 +437,20 @@ def part4(tmp, flags):
     c.set_volume(20)
     c.route('speaker')
     c.set_volume(5)
+    c.route('receiver')
+    c.route('speaker-dsp')
+    c.route('receiver')
     c.end()
     c.check(sim, 'device and volume during a call: block, packet and gains in the reported band')
+
+    c = Call(m)
+    c.start('speaker-dsp')
+    c.started()
+    c.fallback(1)
+    c.set_volume(10)
+    c.fallback(0)
+    c.end()
+    c.check(sim, 'speaker through the audio DSP: external echo reference, except while the kernel leads it directly')
 
     c = Call(m)
     c.start('speaker')

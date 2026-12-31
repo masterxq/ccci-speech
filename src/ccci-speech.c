@@ -18,8 +18,9 @@
  * service writes the parameter block for the output device and the volume step into the shared memory area USIP
  * (/dev/ccci_raw_usip) before speech on, sends the speech info packet of the file, and writes a new block and
  * announces it when the output device changes during the call (MSG_SPEECH_DEVICE) or the volume step changes
- * (MSG_SPEECH_PARAMS). The output device comes from the controls the verb sets (speaker route, headphone mux,
- * headset microphone). The service does not start without a valid parameter file: it names the file and the
+ * (MSG_SPEECH_PARAMS). The output device comes from the controls the verb sets (speaker route or speaker
+ * through the audio DSP, headphone mux, headset microphone). The service does not start without a valid
+ * parameter file: it names the file and the
  * reason in the journal and ends with EXIT_PARAMS (the unit does not restart on it). Without the USIP node, with
  * a modem version that does not fit the file or when the modem does not acknowledge a parameter message, the
  * call runs with the defaults of the modem: the packet carries only application and rate, no further parameter
@@ -130,7 +131,9 @@
 #define RETRY_MS		1000
 #define RETRIES			5
 /* controls of the verb "Voice Call" that show the output device */
-#define CTL_SPEAKER		"I2S3_CH1 PCM_2_CAP_CH1"	/* on: speaker */
+#define CTL_SPEAKER		"I2S3_CH1 PCM_2_CAP_CH1"	/* on: speaker, directly */
+#define CTL_SPEAKER_DSP		"Speaker DSP Mode"		/* "Call": speaker through the audio DSP */
+#define CTL_DSP_STATE		"Speaker DSP State"		/* "Direct": the kernel fell back to the direct way */
 #define CTL_HP_MUX		"HP Mux"			/* not "Open": headphones */
 #define CTL_HS_MIC		"PGA_L_Mux"			/* "AIN1": headset microphone */
 /* analog gain of the receiver in a call (codec, dB scale), set together with the modem gains */
@@ -184,6 +187,7 @@ static struct sp_file *params;	/* loaded parameter file (the service does not ru
 static int use_params;		/* this call runs with the parameter blocks */
 static int blocked;		/* parameters failed in this call: modem defaults until it ends */
 static int cur_device, cur_step;	/* device and volume step of the call */
+static int cur_ext = -1;	/* external device for the packet, -1 = as in the file */
 static int cur_mem;		/* speech through the memory interfaces (no hostless PCM) */
 /*
  * Speech band of the network (index of the tables). The modem reports it when it has both speech on and a speech
@@ -566,11 +570,23 @@ static int read_device(void)
 	 */
 	if (mem_route())
 		return SP_HEADSET;
-	if (elem_get(CTL_SPEAKER) > 0)
+	if (elem_get(CTL_SPEAKER) > 0 || elem_enum_is(CTL_SPEAKER_DSP, "Call") == 1)
 		return SP_SPEAKER;
 	if (elem_enum_is(CTL_HP_MUX, "Open") == 0)
 		return elem_enum_is(CTL_HS_MIC, "AIN1") == 1 ? SP_HEADSET : SP_HEADPHONES;
 	return SP_RECEIVER;
+}
+
+/*
+ * Behind the audio DSP the speech comes later and changed, so the kernel gives the modem the output of the DSP as
+ * echo reference and the packet has to announce it, with the reference delay of the file. Not on the direct way:
+ * there the modem uses its own reference.
+ */
+static int read_ext(void)
+{
+	if (mem_route() || elem_enum_is(CTL_SPEAKER_DSP, "Call") != 1 || elem_enum_is(CTL_DSP_STATE, "Direct") == 1)
+		return -1;
+	return SP_EXT_REFERENCE;
 }
 
 /* volume step of the parameters from the volume control (0..40 spread over the steps) */
@@ -618,7 +634,7 @@ static void read_overrides(void)
 /* ---- parameter block and speech info ---- */
 static void fill_info(uint8_t *info, unsigned int index)
 {
-	struct sp_packet_args a = { cur_device, ovr_ext, ovr_mic, RATE_ENUM, index };
+	struct sp_packet_args a = { cur_device, ovr_ext >= 0 ? ovr_ext : cur_ext, ovr_mic, RATE_ENUM, index };
 
 	sp_packet(params, &a, info);
 }
@@ -1068,6 +1084,7 @@ static int call_on(void)
 	read_overrides();
 	cur_mem = mem_route();
 	cur_device = read_device();
+	cur_ext = read_ext();
 	cur_step = read_step();
 	/* gains from the tables also when the parameter block does not work */
 	if (!sp_has_block(params, cur_device))
@@ -1109,7 +1126,7 @@ static int call_on(void)
  */
 static int call_update(void)
 {
-	int g, st;
+	int g, ext, st;
 
 	if (!active)
 		return 0;
@@ -1128,9 +1145,11 @@ static int call_update(void)
 		}
 	}
 	g = read_device();
+	ext = read_ext();
 	st = read_step();
-	if (g != cur_device) {
+	if (g != cur_device || ext != cur_ext) {
 		cur_device = g;
+		cur_ext = ext;
 		cur_step = st;
 		if (use_params && !sp_has_block(params, g)) {
 			logm("speech parameters: no parameter block for %s in the file", sp_device_name(g));
