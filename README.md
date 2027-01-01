@@ -15,7 +15,9 @@ CCCI ports `/dev/ccci_aud`, `/dev/ccci_raw_audio` and `/dev/ccci_raw_usip`.
 - Echo cancellation and noise reduction run in the modem with the parameters of the device: the service writes the
   parameter block for the output device and volume step into the shared memory area USIP (`/dev/ccci_raw_usip`)
   and announces it with the speech info packet, again when the output device (receiver, speaker, headset,
-  headphones) or the volume step changes during the call.
+  headphones) or the volume step changes during the call. The speaker is recognised by the route
+  `I2S3_CH1 PCM_2_CAP_CH1` or, where the kernel leads it through the audio DSP, by `Speaker DSP Mode` = `Call`.
+  On that way the packet announces the output of the DSP as external echo reference, unless `Speaker DSP State` is `Direct`.
 - Volume and mute: the service adds the controls `Modem Voice Playback Volume` (0..40, -40..0 dB) and
   `Modem Voice Capture Switch` to the card. The UCM verb names them as hardware volume and mute, so the volume
   and mute of PipeWire reach the modem as digital downlink/uplink gain and uplink mute. On the receiver the
